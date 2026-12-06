@@ -71,7 +71,8 @@ The scans are in `sample-files/<sample>`. The expected output is in
 - **Deleting:** never delete anything permanently, not even your own temporary files. Move them to
   the Recycle Bin, for example old `out-N` folders after a sample run. Never empty the Recycle Bin.
 - **Git:** the project is a git repository (branch `main`, MIT license). Commit only when the
-  user asks. The repository is public material: no sample names, scans or personal data.
+  user asks. The repository is public material: no sample names, scans or personal data. This
+  includes commit messages: never name the piece whose scans or corrections led to a change.
 - **Window text:** egui's default font has no "→" and other rarer symbols; a missing glyph makes
   the window tests panic. Use plain characters in window text.
 - **Language:** the window and the content of `Corrections.md` are in German; code, docs and spec are in English.

@@ -274,12 +274,14 @@ For B-flat and E-flat intonations, accept the written forms `Bb`/`Eb`, a lowerca
 | `Klarinette`, `Clarinette`, `B Klarinette`, `Bb Klarinette`, `Klarinette in B`, `Clarinette` | treble     | `Klarinette`       |
 | `Bassklarinette`, `B Bassklarinette`, `Bb Bassklarinette`                     | treble     | `Klarinette Bass`  |
 | `Bassposaune`, `Bass Trombone`                                                | any        | `Posaune Bass`     |
-| `Posaune`, `C Posaune`, `Trombone`, `C Trombone`, `Posaune in C`              | bass       | `Posaune`          |
+| `Posaune`, `Trombone`                                                         | bass       | `Posaune`          |
+| `C Posaune`, `C Trombone`, `Posaune in C` (a treble clef is then a misread)   | any        | `Posaune`          |
 | `Posaune B`, `B Posaune`, `B Trombone`, `Posaune in B`                        | treble     | `Posaune B`        |
 | `Posaune B`, `B Posaune`, `B Trombone`, `Posaune in B`                        | bass       | `Posaune B C`      |
-| `Altsaxophon`, `Es Altsaxophon`, `Eb Altsaxophon`, `Alt Saxophon`, `Altsaxophon in Eb` | treble     | `Saxophon Alt`     |
+| `Altsaxophon`, `Es Altsaxophon`, `Eb Altsaxophon`, `Alt Saxophon`, `Altsaxophon in Eb`, `Eb Saxophon`, `Es Saxophon` | treble     | `Saxophon Alt`     |
+| `Saxofon` (any part) is read as `Saxophon`                                     | as `Saxophon` | as `Saxophon`   |
 | `Tenorsaxophon`, `B Tenorsaxophon`, `Bb Tenorsaxophon`, `Tenor Saxophon`, `Tenorsaxophon in B` | treble     | `Saxophon Tenor`   |
-| `Baritonsaxophon`, `E Baritonsaxophon`, `Eb Baritonsaxophon`                  | treble     | `Saxophon Bariton` |
+| `Baritonsaxophon`, `Bariton Saxophon`, `E Baritonsaxophon`, `Eb Baritonsaxophon` | treble     | `Saxophon Bariton` |
 | `Trompete`, `B Trompete`, `Bb Trompete`, `Trumpet`, `Trompete in B`           | treble     | `Trompete`         |
 | `Solo-Trompete`, `Solo Trompete in B`, `Trompete Solo`, `Solo Trumpet`        | treble     | `Trompete Solo`    |
 | `Tuba`, `C Tuba`, `Tuba in C`                                                 | bass       | `Tuba C`           |
@@ -465,6 +467,7 @@ Template: `<title> - <InstrumentName>.pdf`
 8. **Single pages scanned again:** before rule 7, the scans of a part are checked for pages scanned more than once. Two continuation pages are the same page when they share at least 4 OCR words of four or more letters and at least 30% of all their words (two scans of a page share 36–62%, two pages of a part about 5%); all first pages of a part are one page.
    - When each scan holds the same number of pages and no page twice, nothing changes, also when the words of two scans of a page do not match.
    - Otherwise the part gets as many files as the page scanned the fewest times was scanned. Each file takes one scan of each page, the best first (a legible label on a first page, then the smaller skew in 0.5° steps, then the less over-darkened page, then the later scan). The remaining scans go to one file `<title> - DUPLICATED.pdf`, where the user can check them, so that `UNKNOWN UNDETECTED` holds only pages that were not recognised or could not be placed: a copy with a first page only, a page scanned twice into the same part, or a first page that lost its header to a short scan.
+9. **Parts for two instruments:** after rules 7 and 8, when the label or an OCR line of the part's first page names a second instrument beside the part's own, as in `Flügelhorn / Trompete` or `Flügelhorn 2 Trompete 2`, the main file is also written for the second instrument with the same voice and pages: `<title> - Trompete 2.pdf`. Only the words outside the own instrument's pattern count, word for word without OCR tolerance, so `Bariton-Saxofon` names no `Bariton`. `Direktion` and `Partitur` are never a second instrument, and a part that already has its own file of that name and voice is left alone.
 
 ### 7.2 PDF Assembly
 

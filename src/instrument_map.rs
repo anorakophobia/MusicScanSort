@@ -166,14 +166,14 @@ const MAP: &[Mapping] = &[
         output: "Posaune Bass",
     },
     Mapping {
-        patterns: &[
-            "posaune",
-            "c posaune",
-            "trombone",
-            "c trombone",
-            "posaune in c",
-        ],
+        patterns: &["posaune", "trombone"],
         clef: Some("bass"),
+        output: "Posaune",
+    },
+    // A written C key wins over a treble clef, which is then a misread.
+    Mapping {
+        patterns: &["c posaune", "c trombone", "posaune in c"],
+        clef: None,
         output: "Posaune",
     },
     Mapping {
@@ -205,6 +205,8 @@ const MAP: &[Mapping] = &[
             "eb altsaxophon",
             "alt saxophon",
             "altsaxophon in eb",
+            "eb saxophon",
+            "es saxophon",
             "saxophon eb",
             "saxophon es",
             "saxophon e",
@@ -230,6 +232,7 @@ const MAP: &[Mapping] = &[
             "e baritonsaxophon",
             "eb baritonsaxophon",
             "baritonsaxophon in eb",
+            "bariton saxophon",
         ],
         clef: Some("treble"),
         output: "Saxophon Bariton",
@@ -541,6 +544,8 @@ pub fn normalize_text(text: &str) -> String {
         .replace("melodiein", "melodie in ")
         .replace("ba?", "bass")
         .replace("gro?e", "grosse")
+        // "Saxofon" is the other German spelling of "Saxophon".
+        .replace("saxofon", "saxophon")
         .replace("b flat", "bb")
         .replace("e flat", "eb");
     let chars: Vec<char> = folded.chars().collect();
@@ -629,6 +634,48 @@ pub fn normalize_instrument(text: &str, clef: Option<&str>) -> Option<String> {
                 .max_by_key(|(length, _, _)| *length)
         })
         .map(|(_, _, output)| output.to_owned())
+}
+
+/// The instrument of the longest pattern found word for word in `text`, without OCR tolerance.
+fn exact_instrument(text: &str, clef: Option<&str>) -> Option<&'static str> {
+    let normalized = normalize_text(text);
+    MAP.iter()
+        .filter(|mapping| clef.is_none() || mapping.clef.is_none() || mapping.clef == clef)
+        .flat_map(|mapping| {
+            mapping
+                .patterns
+                .iter()
+                .map(move |pattern| (normalize_text(pattern), mapping.output))
+        })
+        .filter(|(pattern, _)| contains_phrase(&normalized, pattern))
+        .max_by_key(|(pattern, _)| pattern.len())
+        .map(|(_, output)| output)
+}
+
+/// A second instrument named on a label line beside `first`, as in "Flügelhorn / Trompete":
+/// the part is written for both. Only the words outside the longest pattern of `first` count,
+/// and only exact patterns, so "Bariton-Saxofon" names no "Bariton".
+pub fn second_instrument(line: &str, first: &str, clef: Option<&str>) -> Option<String> {
+    let normalized = normalize_text(line);
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    let (start, end) = MAP
+        .iter()
+        .filter(|mapping| mapping.output == first)
+        .flat_map(|mapping| mapping.patterns.iter())
+        .filter_map(|pattern| {
+            let pattern = normalize_text(pattern);
+            let words: Vec<&str> = pattern.split_whitespace().collect();
+            let last_start = tokens.len().checked_sub(words.len())?;
+            (0..=last_start)
+                .find(|&start| tokens[start..start + words.len()] == words[..])
+                .map(|start| (start, start + words.len()))
+        })
+        .max_by_key(|(start, end)| end - start)?;
+    [&tokens[..start], &tokens[end..]]
+        .into_iter()
+        .filter_map(|words| exact_instrument(&words.join(" "), clef))
+        .find(|name| *name != first && !["Direktion", "Partitur"].contains(name))
+        .map(str::to_owned)
 }
 
 pub fn normalize_instrument_with_fallback(text: &str, clef: Option<&str>) -> Option<String> {
@@ -793,6 +840,51 @@ mod tests {
         assert_eq!(
             normalize_instrument("Tuba in Eb", Some("treble")).as_deref(),
             Some("Tuba Es")
+        );
+    }
+
+    #[test]
+    fn reads_saxofon_spelling_and_eb_saxophone_as_alto() {
+        let map = |text: &str| normalize_instrument_with_fallback(text, Some("treble"));
+        assert_eq!(map("Eb-Saxofon").as_deref(), Some("Saxophon Alt"));
+        assert_eq!(map("Es Saxophon").as_deref(), Some("Saxophon Alt"));
+        assert_eq!(map("Altsaxofon").as_deref(), Some("Saxophon Alt"));
+        assert_eq!(map("Tenorsaxofon").as_deref(), Some("Saxophon Tenor"));
+        assert_eq!(map("Eb Baritonsaxofon").as_deref(), Some("Saxophon Bariton"));
+        assert_eq!(map("Bariton-Saxofon").as_deref(), Some("Saxophon Bariton"));
+    }
+
+    #[test]
+    fn finds_the_second_instrument_of_a_shared_part() {
+        let treble = Some("treble");
+        let second = |line: &str, first: &str| second_instrument(line, first, treble);
+        assert_eq!(
+            second("Fl?gelhorn'Trompete", "Flügelhorn").as_deref(),
+            Some("Trompete")
+        );
+        assert_eq!(
+            second("Fl?gelhorn 2 Trompete 2", "Flügelhorn").as_deref(),
+            Some("Trompete")
+        );
+        assert_eq!(
+            second("Fl?gelhorn Trompete Ein Stück Arrangement: N. N.", "Flügelhorn").as_deref(),
+            Some("Trompete")
+        );
+        assert_eq!(second("Bariton-Saxofon", "Saxophon Bariton"), None);
+        assert_eq!(second("Tenor-Saxofon", "Saxophon Tenor"), None);
+        assert_eq!(second("Solo-Trompete", "Trompete Solo"), None);
+        assert_eq!(second("Trompete 1", "Trompete"), None);
+        assert_eq!(second("Tenorhorn 1", "Flügelhorn"), None);
+    }
+
+    #[test]
+    fn a_written_c_key_keeps_the_trombone_in_c_whatever_the_clef() {
+        let treble = Some("treble");
+        assert_eq!(normalize_instrument("C-Posaune 2", treble).as_deref(), Some("Posaune"));
+        assert_eq!(normalize_instrument("Posaune 2", treble).as_deref(), Some("Posaune B"));
+        assert_eq!(
+            normalize_instrument("C-Posaune 1", Some("bass")).as_deref(),
+            Some("Posaune")
         );
     }
 

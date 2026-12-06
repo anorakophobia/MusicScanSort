@@ -407,7 +407,55 @@ pub fn build_groups(pages: &[PageImage]) -> Vec<InstrumentGroup> {
     }
     sort_out_repeated_scans(&mut groups);
     rank_duplicate_scans(&mut groups);
+    add_shared_parts(&mut groups);
     groups
+}
+
+/// A part written for two instruments ("Flügelhorn / Trompete") also goes to a file of the
+/// second instrument with the same voice and pages, unless that part has its own file.
+fn add_shared_parts(groups: &mut Vec<InstrumentGroup>) {
+    let mut keys: HashSet<GroupKey> = groups.iter().map(|group| group.key.clone()).collect();
+    let mut added = Vec::new();
+    for group in groups.iter() {
+        if group.key.copy != 0 || is_unknown(&group.key) || is_duplicated(&group.key) {
+            continue;
+        }
+        let Some(first) = group.pages.iter().find(|page| page.analysis.is_part_start) else {
+            continue;
+        };
+        let clef = first.analysis.clef.as_deref();
+        let lines = first
+            .analysis
+            .instrument_raw
+            .iter()
+            .chain(first.analysis.text_lines.iter().map(|line| &line.text));
+        let Some(name) = lines
+            .filter_map(|line| {
+                crate::instrument_map::second_instrument(line, &group.key.instrument_name, clef)
+            })
+            .next()
+        else {
+            continue;
+        };
+        let key = GroupKey {
+            instrument_name: name,
+            ..group.key.clone()
+        };
+        if !keys.insert(key.clone()) {
+            continue;
+        }
+        info!(
+            "{:?} is also the part {:?}.",
+            group.key.label(),
+            key.label()
+        );
+        added.push(InstrumentGroup {
+            key,
+            pages: group.pages.clone(),
+            output_filename: String::new(),
+        });
+    }
+    groups.extend(added);
 }
 
 /// Words of at least four letters on a page, to tell two scans of the same page.
