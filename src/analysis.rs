@@ -1597,7 +1597,9 @@ fn detect_clef_by_extent(image: &RgbImage, dpi_scale: f32) -> Option<String> {
         .map(|k| (top + k as f32 * gap).round() as u32)
         .collect();
     let is_ink = |x: u32, y: u32| gray.get_pixel(x, y)[0] <= 205;
-    let tolerance = scaled(1, dpi_scale);
+    // The staff top and gap are measured over the whole staff and can be 1-2 px off at its left
+    // end (a gap of 8.85 px read as 9), so a line counts within 2 px.
+    let tolerance = scaled(2, dpi_scale);
     let has_staff_ink = |x: u32| {
         lines
             .iter()
@@ -1644,7 +1646,10 @@ fn detect_clef_by_extent(image: &RgbImage, dpi_scale: f32) -> Option<String> {
         return None;
     }
     let extent = (above + below) as f32 / inner as f32;
-    debug!("Clef extent ratio {extent:.3} (above {above}, below {below}, inner {inner})");
+    debug!(
+        "Clef extent ratio {extent:.3} (above {above}, below {below}, inner {inner}; staff at \
+         x {staff_start} of {width}, top {top:.0}, gap {gap:.1})"
+    );
     Some(if extent > 0.08 { "treble" } else { "bass" }.to_owned())
 }
 
@@ -3030,6 +3035,24 @@ mod tests {
             }
             assert_eq!(detect_clef_by_extent(&page, 1.0).as_deref(), Some("bass"));
         }
+    }
+
+    #[test]
+    fn clef_extent_finds_the_clef_where_the_staff_lies_two_pixels_off() {
+        let mut page = RgbImage::from_pixel(1000, 1000, Rgb([255, 255, 255]));
+        for top in [200, 220, 240, 260, 280] {
+            // The left end of the staff, with the clef, lies 2 px below the measured lines.
+            for x in 300..900 {
+                let y = if x < 420 { top + 2 } else { top };
+                page.put_pixel(x, y, Rgb([0, 0, 0]));
+            }
+        }
+        for y in 170..315 {
+            for x in 306..316 {
+                page.put_pixel(x, y, Rgb([0, 0, 0]));
+            }
+        }
+        assert_eq!(detect_clef_by_extent(&page, 1.0).as_deref(), Some("treble"));
     }
 
     #[test]

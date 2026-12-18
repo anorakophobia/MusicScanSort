@@ -278,10 +278,10 @@ For B-flat and E-flat intonations, accept the written forms `Bb`/`Eb`, a lowerca
 | `C Posaune`, `C Trombone`, `Posaune in C` (a treble clef is then a misread)   | any        | `Posaune`          |
 | `Posaune B`, `B Posaune`, `B Trombone`, `Posaune in B`                        | treble     | `Posaune B`        |
 | `Posaune B`, `B Posaune`, `B Trombone`, `Posaune in B`                        | bass       | `Posaune B C`      |
-| `Altsaxophon`, `Es Altsaxophon`, `Eb Altsaxophon`, `Alt Saxophon`, `Altsaxophon in Eb`, `Eb Saxophon`, `Es Saxophon` | treble     | `Saxophon Alt`     |
+| `Altsaxophon`, `Es Altsaxophon`, `Eb Altsaxophon`, `Alt Saxophon`, `Altsaxophon in Eb`, `Eb Saxophon`, `Es Saxophon` | any (a bass clef is a misread) | `Saxophon Alt`     |
 | `Saxofon` (any part) is read as `Saxophon`                                     | as `Saxophon` | as `Saxophon`   |
-| `Tenorsaxophon`, `B Tenorsaxophon`, `Bb Tenorsaxophon`, `Tenor Saxophon`, `Tenorsaxophon in B` | treble     | `Saxophon Tenor`   |
-| `Baritonsaxophon`, `Bariton Saxophon`, `E Baritonsaxophon`, `Eb Baritonsaxophon` | treble     | `Saxophon Bariton` |
+| `Tenorsaxophon`, `B Tenorsaxophon`, `Bb Tenorsaxophon`, `Tenor Saxophon`, `Tenorsaxophon in B` | any        | `Saxophon Tenor`   |
+| `Baritonsaxophon`, `Bariton Saxophon`, `E Baritonsaxophon`, `Eb Baritonsaxophon` | any        | `Saxophon Bariton` |
 | `Trompete`, `B Trompete`, `Bb Trompete`, `Trumpet`, `Trompete in B`           | treble     | `Trompete`         |
 | `Solo-Trompete`, `Solo Trompete in B`, `Trompete Solo`, `Solo Trumpet`        | treble     | `Trompete Solo`    |
 | `Tuba`, `C Tuba`, `Tuba in C`                                                 | bass       | `Tuba C`           |
@@ -306,7 +306,7 @@ For B-flat and E-flat intonations, accept the written forms `Bb`/`Eb`, a lowerca
 | `Bb Solo Trombone`, `Posaune B Solo`                                          | treble / bass | `Posaune B Solo` / `Posaune B C Solo` |
 | `Solo Trombone`, `Posaune Solo`                                               | bass       | `Posaune Solo`     |
 | `Eb Clarinet`, `Klarinette in Es`                                             | treble     | `Klarinette Es`    |
-| `Clarinet`, `Bass Clarinet`, `Alto/Tenor/Baritone Saxophone`                  | treble     | German equivalents |
+| `Clarinet`, `Bass Clarinet`, `Alto/Tenor/Baritone Saxophone` (saxophones: any clef) | treble     | German equivalents |
 | `Kontrabass` / `Double Bass`                                                  | any        | `Kontrabass` / `Bass Double` |
 | `Bass Guitar` / `Guitar`                                                      | any        | `Gitarre Bass` / `Gitarre E` |
 | `Drum Set`, `Becken, Große Trommel`, `Mallets`                                | any        | `Drums Set`, `Drums Becken Große Trommel`, `Drums Mallets` |
@@ -330,7 +330,7 @@ For B-flat and E-flat intonations, accept the written forms `Bb`/`Eb`, a lowerca
 
 **Algorithm:**
 1. Locate the first staff: five evenly spaced horizontal lines in the upper 65% of the page (line segments of at least 1/16 of the page width, as barlines split the lines).
-2. Find where the staff starts and examine the following 5 line gaps, where the clef sits. The staff starts at the first column from which at least four of its lines have ink for 2 line gaps in a row, so that a thin vertical scan edge is not mistaken for the staff. A column with ink in the middle of all four gaps between the lines is solid: the start column must not be solid, and at most half of the columns in the run may be, so that a wide dark border is not mistaken for the staff either.
+2. Find where the staff starts and examine the following 5 line gaps, where the clef sits. The staff starts at the first column from which at least four of its lines have ink for 2 line gaps in a row, so that a thin vertical scan edge is not mistaken for the staff. A column with ink in the middle of all four gaps between the lines is solid: the start column must not be solid, and at most half of the columns in the run may be, so that a wide dark border is not mistaken for the staff either. A line has ink when a pixel within 2 px (at 150 DPI) of it is ink: the staff top and gap are measured over the whole staff and can be 1–2 px off at its left end, where the clef is.
 3. Compare the ink just above the top line and just below the bottom line (from 0.5 to 2 line gaps outside the staff) with the ink inside the staff:
    - **Treble clef (𝄞):** extends above and below the staff, so the outside ink exceeds 8% of the inside ink.
    - **Bass clef (𝄢):** stays inside the staff.

@@ -211,7 +211,7 @@ const MAP: &[Mapping] = &[
             "saxophon es",
             "saxophon e",
         ],
-        clef: Some("treble"),
+        clef: None,
         output: "Saxophon Alt",
     },
     Mapping {
@@ -223,7 +223,7 @@ const MAP: &[Mapping] = &[
             "tenorsaxophon in b",
             "tenorsaxophon in bb",
         ],
-        clef: Some("treble"),
+        clef: None,
         output: "Saxophon Tenor",
     },
     Mapping {
@@ -234,7 +234,7 @@ const MAP: &[Mapping] = &[
             "baritonsaxophon in eb",
             "bariton saxophon",
         ],
-        clef: Some("treble"),
+        clef: None,
         output: "Saxophon Bariton",
     },
     Mapping {
@@ -443,12 +443,12 @@ const MAP: &[Mapping] = &[
     },
     Mapping {
         patterns: &["alto saxophone", "alto sax", "eb alto saxophone"],
-        clef: Some("treble"),
+        clef: None,
         output: "Saxophon Alt",
     },
     Mapping {
         patterns: &["tenor saxophone", "tenor sax", "bb tenor saxophone"],
-        clef: Some("treble"),
+        clef: None,
         output: "Saxophon Tenor",
     },
     Mapping {
@@ -457,7 +457,7 @@ const MAP: &[Mapping] = &[
             "baritone sax",
             "eb baritone saxophone",
         ],
-        clef: Some("treble"),
+        clef: None,
         output: "Saxophon Bariton",
     },
     Mapping {
@@ -852,6 +852,11 @@ mod tests {
         assert_eq!(map("Tenorsaxofon").as_deref(), Some("Saxophon Tenor"));
         assert_eq!(map("Eb Baritonsaxofon").as_deref(), Some("Saxophon Bariton"));
         assert_eq!(map("Bariton-Saxofon").as_deref(), Some("Saxophon Bariton"));
+        // A saxophone part is never in bass clef: a bass clef is then a misread.
+        assert_eq!(
+            normalize_instrument_with_fallback("Bariton-Saxophon in Fb", Some("bass")).as_deref(),
+            Some("Saxophon Bariton")
+        );
     }
 
     #[test]
