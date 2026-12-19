@@ -542,6 +542,7 @@ fn sort_out_repeated_scans(groups: &mut Vec<InstrumentGroup>) {
                             .iter()
                             .all(|known| unit_scan[*known] != unit_scan[unit])
                 } else {
+                    // Not by page number: OCR reads the same number on two pages of a part.
                     !head.analysis.is_blank
                         && !other.analysis.is_blank
                         && same_page(&words[unit], &words[scans[0]])

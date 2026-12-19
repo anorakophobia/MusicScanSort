@@ -2225,7 +2225,147 @@ fn roman_voice(token: &str) -> Option<u32> {
         "II" | "Il" | "lI" | "ll" => Some(2),
         "III" | "IIl" | "Ill" | "lll" => Some(3),
         "IV" | "lV" => Some(4),
-        _ => None,
+        other => unclear_roman_voice(other),
+    }
+}
+
+/// A Roman "II" or "III" with strokes OCR read as "?", "i" or "L" ("?I", "I?I", "Ii", "IIL").
+/// At least one stroke must be read as a stroke.
+fn unclear_roman_voice(token: &str) -> Option<u32> {
+    let count = token.chars().count();
+    ((2..=3).contains(&count)
+        && token
+            .chars()
+            .all(|character| matches!(character, 'I' | 'l' | '|' | '?' | 'i' | 'L'))
+        && token.chars().any(|character| matches!(character, 'I' | 'l')))
+    .then_some(count as u32)
+}
+
+/// A Roman voice glued to the instrument word ("SaxophoneI", "Trombonell", "CTromboneI"):
+/// the word without the strokes, and the voice.
+fn glued_roman_voice(token: &str) -> Option<(String, u32)> {
+    (1..=3).rev().find_map(|strokes| {
+        let split = token.len().checked_sub(strokes)?;
+        let (word, suffix) = (token.get(..split)?, token.get(split..)?);
+        let lower = word.to_lowercase();
+        (suffix
+            .chars()
+            .all(|character| matches!(character, 'I' | 'l' | 'i' | '|'))
+            && !instrument_map::is_instrument_word(&token.to_lowercase())
+            && lower.len() >= 4
+            && (instrument_map::is_instrument_word(&lower)
+                || (lower.len() > 5 && instrument_map::is_instrument_word(&lower[1..]))))
+        .then(|| (word.to_owned(), strokes as u32))
+    })
+}
+
+/// A Roman voice glued to the key word "in" ("IILin Bb", "?Iin Eb").
+fn roman_glued_to_in(token: &str) -> Option<u32> {
+    let strokes = token.strip_suffix("in")?;
+    let count = strokes.chars().count();
+    // A single stroke only as "I", so that "lin" or "Lin" in other words do not count.
+    (((2..=3).contains(&count) || matches!(strokes, "I" | "|"))
+        && strokes
+            .chars()
+            .all(|character| matches!(character, 'I' | 'l' | '|' | '?' | 'L')))
+    .then_some(count as u32)
+}
+
+/// Several voices printed on one part: "F Horn I-III", "HORNS I & II in Eb", "Trompete 1-2".
+/// Returns the first and the last voice. With "&", OCR often loses the first voice: "& II" is
+/// read as voices 1 and 2.
+pub fn voice_pair(line: &str) -> Option<(u32, u32)> {
+    let voice = |token: &str| -> Option<u32> {
+        let token = token.trim_matches(|character: char| ".,:;()".contains(character));
+        if let Ok(number) = token.parse::<u32>() {
+            return (1..=MAX_VOICE).contains(&number).then_some(number);
+        }
+        roman_voice(token).or_else(|| roman_glued_to_in(token))
+    };
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    for (index, token) in tokens.iter().enumerate() {
+        if let Some((left, right)) = token.split_once('-')
+            && let (Some(first), Some(last)) = (voice(left), voice(right))
+            && first < last
+        {
+            return Some((first, last));
+        }
+        if *token == "&" || *token == "+" {
+            let last = tokens.get(index + 1).and_then(|next| voice(next))?;
+            let first = index
+                .checked_sub(1)
+                .and_then(|previous| voice(tokens[previous]))
+                .filter(|first| *first < last);
+            return Some(match first {
+                Some(first) => (first, last),
+                None if last >= 2 => (last - 1, last),
+                None => (1, 2),
+            });
+        }
+    }
+    None
+}
+
+/// Applies `refine_part_name` to each page with a part label, from the OCR line the label is on.
+pub fn refine_part_names(pages: &mut [PageImage]) {
+    for page in pages {
+        // "Tambourin" is also a direction in percussion parts: another percussion label on the
+        // page names the part.
+        if page.analysis.instrument_normalized.as_deref() == Some("Drums Tambourin")
+            && let Some(other) = page.analysis.text_lines.iter().find_map(|line| {
+                normalize_instrument_with_fallback(&line.text, page.analysis.clef.as_deref())
+                    .filter(|name| name.starts_with("Drums ") && name != "Drums Tambourin")
+                    .map(|name| (line.text.clone(), name))
+            })
+        {
+            debug!(
+                "Page {}: percussion label {:?} names the part, not \"Tambourin\"",
+                page.global_order, other.0
+            );
+            page.analysis.instrument_raw = Some(other.0);
+            page.analysis.instrument_normalized = Some(other.1);
+        }
+        let analysis = &page.analysis;
+        let (Some(name), Some(raw)) = (
+            analysis.instrument_normalized.as_deref(),
+            analysis.instrument_raw.as_deref(),
+        ) else {
+            continue;
+        };
+        let Some(line) = label_mark_line(&analysis.text_lines, &[], raw) else {
+            continue;
+        };
+        let (refined, several_voices) = refine_part_name(name, &line.text);
+        if refined == name {
+            continue;
+        }
+        debug!(
+            "Page {}: part name {name:?} → {refined:?} from label line {:?}",
+            page.global_order, line.text
+        );
+        page.analysis.instrument_normalized = Some(refined);
+        if several_voices {
+            page.analysis.voice_number = None;
+        }
+    }
+}
+
+/// The part name with what its label line adds to the instrument: an F part of a tenor brass
+/// instrument marked "(fa)" (OCR also reads "(a)"), and several voices on one part.
+pub fn refine_part_name(name: &str, line: &str) -> (String, bool) {
+    let lower = line.to_lowercase();
+    let mut name = name.to_owned();
+    if ["Euphonium", "Bariton", "Tenorhorn"]
+        .iter()
+        .any(|instrument| name.starts_with(instrument))
+        && (lower.contains("(fa)") || lower.contains("(a)"))
+        && !name.ends_with(" F")
+    {
+        name.push_str(" F");
+    }
+    match voice_pair(line) {
+        Some((first, last)) => (format!("{name} {first} {last}"), true),
+        None => (name, false),
     }
 }
 
@@ -2293,10 +2433,49 @@ fn strip_voice_number(text: &str) -> (String, Option<u32>) {
     let cleaned = text.replace(['(', ')', '[', ']'], "").trim().to_owned();
     let mut tokens = cleaned
         .split_whitespace()
+        // "a2" (à 2): both players play, not a voice.
+        .filter(|token| !matches!(token.to_lowercase().as_str(), "a2" | "à2" | "a2."))
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    // "a 2" as OCR splits "a2".
+    if let Some(index) = tokens.iter().position(|token| matches!(token.as_str(), "a" | "A" | "à"))
+        && index > 0
+        // "Klarinette in A 2" is the A clarinet.
+        && !tokens[index - 1].eq_ignore_ascii_case("in")
+        && tokens
+            .get(index + 1)
+            .is_some_and(|next| next.trim_end_matches('.') == "2")
+    {
+        tokens.drain(index..index + 2);
+    }
     if tokens.is_empty() {
         return (String::new(), None);
+    }
+    // "TROMBONE ??? in Bb": strokes all read as "?" before the key.
+    if let Some(index) = (1..tokens.len()).find(|index| {
+        matches!(tokens[*index].as_str(), "??" | "???")
+            && tokens.get(index + 1).is_some_and(|next| next.eq_ignore_ascii_case("in"))
+    }) {
+        let voice = tokens[index].len() as u32;
+        tokens.remove(index);
+        return (tokens.join(" "), Some(voice));
+    }
+    if let Some((index, voice)) = tokens
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find_map(|(index, token)| roman_glued_to_in(token).map(|voice| (index, voice)))
+    {
+        tokens[index] = "in".to_owned();
+        return (tokens.join(" "), Some(voice));
+    }
+    if let Some((index, (word, voice))) = tokens
+        .iter()
+        .enumerate()
+        .find_map(|(index, token)| glued_roman_voice(token).map(|found| (index, found)))
+    {
+        tokens[index] = word;
+        return (tokens.join(" "), Some(voice));
     }
     // "2nd.C Flute": OCR glues the key to the ordinal through its dot.
     let unglued = tokens
@@ -3219,6 +3398,56 @@ mod tests {
             assert_eq!(scaled(pixels, 2.0), pixels * 2);
         }
         assert_eq!(scaled(1, 0.5), 1);
+    }
+
+    #[test]
+    fn reads_roman_voices_as_ocr_mangles_them() {
+        let voice = |text: &str| strip_voice_number(text).1;
+        assert_eq!(voice("TROMBONE ?I"), Some(2));
+        assert_eq!(voice("TROMBONE I?I"), Some(3));
+        assert_eq!(voice("TROMBONE IILin Bb"), Some(3));
+        assert_eq!(strip_voice_number("TROMBONE IILin Bb").0, "TROMBONE in Bb");
+        assert_eq!(voice("Eb Alto SaxophoneI"), Some(1));
+        assert_eq!(strip_voice_number("Eb Alto SaxophoneI").0, "Eb Alto Saxophone");
+        assert_eq!(voice("Trombonell"), Some(2));
+        assert_eq!(voice("CTromboneI"), Some(1));
+        assert_eq!(voice("Eb CLARINET A2"), None);
+        assert_eq!(voice("Eb CLARINET A 2"), None);
+        assert_eq!(strip_voice_number("Eb CLARINET A 2").0, "Eb CLARINET");
+        assert_eq!(voice("TROMBONE ??? in Bb"), Some(3));
+        assert_eq!(voice("Klarinette in A 2"), Some(2));
+        assert_eq!(voice("Timpani"), None);
+        assert_eq!(voice("Violin"), None);
+    }
+
+    #[test]
+    fn names_several_voices_and_f_parts_from_the_label_line() {
+        assert_eq!(voice_pair("F Horn I-IlI SOME TITLE"), Some((1, 3)));
+        assert_eq!(voice_pair("HORNS  & ?Iin Eb"), Some((1, 2)));
+        assert_eq!(voice_pair("HORNS  & Iin F"), Some((1, 2)));
+        assert_eq!(voice_pair("Trompete 1 & 2"), Some((1, 2)));
+        assert_eq!(voice_pair("1st TROMBONE Music & Text by"), None);
+        assert_eq!(voice_pair("Bb Trumpet/Cornet"), None);
+        assert_eq!(
+            refine_part_name("Horn F", "F Horn I-IlI SOME TITLE"),
+            ("Horn F 1 3".to_owned(), true)
+        );
+        assert_eq!(
+            refine_part_name("Euphonium C", "Bb Tenor Tuba/Euphonium (a)"),
+            ("Euphonium C F".to_owned(), false)
+        );
+        assert_eq!(
+            refine_part_name("Euphonium C", "Bb Tenor Tuba/Euphonium (ha)"),
+            ("Euphonium C".to_owned(), false)
+        );
+        assert_eq!(
+            refine_part_name("Euphonium B", "Bb Baritone/Euphonium (ha/fa)"),
+            ("Euphonium B".to_owned(), false)
+        );
+        assert_eq!(
+            refine_part_name("Trompete", "Bb Trumpet (a)"),
+            ("Trompete".to_owned(), false)
+        );
     }
 
     #[test]

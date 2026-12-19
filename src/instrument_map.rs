@@ -29,12 +29,24 @@ const MAP: &[Mapping] = &[
         output: "Bariton C",
     },
     Mapping {
-        patterns: &["bariton b", "b bariton", "bariton in b", "bariton in bb"],
+        patterns: &[
+            "bariton b",
+            "b bariton",
+            "bariton in b",
+            "bariton in bb",
+            "baritone in b",
+        ],
         clef: Some("treble"),
         output: "Bariton B",
     },
     Mapping {
-        patterns: &["bariton b", "b bariton", "bariton in b", "bariton in bb"],
+        patterns: &[
+            "bariton b",
+            "b bariton",
+            "bariton in b",
+            "bariton in bb",
+            "baritone in b",
+        ],
         clef: Some("bass"),
         output: "Bariton B C",
     },
@@ -81,6 +93,11 @@ const MAP: &[Mapping] = &[
         ],
         clef: Some("treble"),
         output: "Flügelhorn",
+    },
+    Mapping {
+        patterns: &["es flügelhorn", "flügelhorn es", "flügelhorn in es"],
+        clef: None,
+        output: "Flügelhorn Es",
     },
     Mapping {
         patterns: &[
@@ -260,6 +277,18 @@ const MAP: &[Mapping] = &[
         output: "Trompete Solo",
     },
     Mapping {
+        patterns: &[
+            "es trompete",
+            "trompete in es",
+            "es trumpet",
+            "es cornet",
+            "es trumpet cornet",
+            "es cornet trumpet",
+        ],
+        clef: None,
+        output: "Trompete Es",
+    },
+    Mapping {
         patterns: &["tuba", "c tuba", "tuba in c"],
         clef: Some("bass"),
         output: "Tuba C",
@@ -283,6 +312,12 @@ const MAP: &[Mapping] = &[
         patterns: &["schlagzeug", "drums"],
         clef: Some("treble"),
         output: "Drums Schlagzeug",
+    },
+    // Before "percussion": a percussion part that lists a tambourine stays percussion.
+    Mapping {
+        patterns: &["tambourine", "tambourin", "tamburin"],
+        clef: Some("treble"),
+        output: "Drums Tambourin",
     },
     Mapping {
         patterns: &["percussion"],
@@ -386,8 +421,13 @@ const MAP: &[Mapping] = &[
     },
     Mapping {
         patterns: &["b bass", "bass b", "bass in b", "bass in bb"],
-        clef: None,
+        clef: Some("treble"),
         output: "Bass B",
+    },
+    Mapping {
+        patterns: &["b bass", "bass b", "bass in b", "bass in bb"],
+        clef: Some("bass"),
+        output: "Bass B C",
     },
     Mapping {
         patterns: &["bass es", "bass eb", "bass in es", "bass in eb"],
@@ -442,6 +482,27 @@ const MAP: &[Mapping] = &[
         output: "Klarinette Bass",
     },
     Mapping {
+        patterns: &[
+            "alto clarinet",
+            "es alto clarinet",
+            "altklarinette",
+            "alt klarinette",
+        ],
+        clef: None,
+        output: "Klarinette Es Alt",
+    },
+    Mapping {
+        patterns: &[
+            "soprano saxophone",
+            "soprano sax",
+            "b soprano saxophone",
+            "sopransaxophon",
+            "sopran saxophon",
+        ],
+        clef: None,
+        output: "Saxophon Sopran",
+    },
+    Mapping {
         patterns: &["alto saxophone", "alto sax", "eb alto saxophone"],
         clef: None,
         output: "Saxophon Alt",
@@ -479,6 +540,16 @@ const MAP: &[Mapping] = &[
         ],
         clef: Some("bass"),
         output: "Posaune B C Solo",
+    },
+    Mapping {
+        patterns: &["trombone in b"],
+        clef: Some("treble"),
+        output: "Posaune B",
+    },
+    Mapping {
+        patterns: &["trombone in b"],
+        clef: Some("bass"),
+        output: "Posaune B C",
     },
     Mapping {
         patterns: &["solo trombone", "c solo trombone", "posaune solo"],
@@ -544,6 +615,8 @@ pub fn normalize_text(text: &str) -> String {
         .replace("melodiein", "melodie in ")
         .replace("ba?", "bass")
         .replace("gro?e", "grosse")
+        // OCR reads a bold "B" in capitals as "?".
+        .replace("trom?one", "trombone")
         // "Saxofon" is the other German spelling of "Saxophon".
         .replace("saxofon", "saxophon")
         .replace("b flat", "bb")
@@ -565,7 +638,30 @@ pub fn normalize_text(text: &str) -> String {
     // or "E".
     let tokens: Vec<&str> = output.split_whitespace().collect();
     let mut canonical: Vec<&str> = Vec::with_capacity(tokens.len());
+    let mut skip_horn = false;
     for (index, token) in tokens.iter().enumerate() {
+        // "Flugel Horn", "Flugel Hon", "Flugehom", "Fluael Horn": the English name of the
+        // Flügelhorn and its OCR readings. A "Horn" after it belongs to it.
+        if std::mem::take(&mut skip_horn) && token.starts_with("ho") {
+            continue;
+        }
+        if ["flug", "flua", "flueg"]
+            .iter()
+            .any(|start| token.starts_with(start))
+        {
+            canonical.push("flugelhorn");
+            skip_horn = !token.ends_with("horn") && !token.ends_with("hom") && !token.ends_with("hon");
+            continue;
+        }
+        // English plurals of a section part: "FLUTES", "TROMBONES", "BARITONES".
+        if let Some(singular) = token.strip_suffix('s')
+            && singular.len() >= 4
+            && !is_instrument_word(token)
+            && is_instrument_word(singular)
+        {
+            canonical.push(singular);
+            continue;
+        }
         // "EBass": the electric bass with its letter glued on.
         if *token == "ebass" {
             canonical.extend(["es", "bass"]);
@@ -584,6 +680,16 @@ pub fn normalize_text(text: &str) -> String {
         });
     }
     canonical.join(" ")
+}
+
+/// A word of an instrument pattern, such as "trombone" or "horn".
+pub fn is_instrument_word(word: &str) -> bool {
+    MAP.iter().any(|mapping| {
+        mapping
+            .patterns
+            .iter()
+            .any(|pattern| pattern.split_whitespace().any(|part| part == word))
+    })
 }
 
 /// Splits a flat key glued to an instrument word, e.g. "bltuba" → "tuba".
@@ -860,6 +966,47 @@ mod tests {
     }
 
     #[test]
+    fn maps_english_band_labels_and_their_ocr_readings() {
+        let treble = |text: &str| normalize_instrument_with_fallback(text, Some("treble"));
+        let bass = |text: &str| normalize_instrument_with_fallback(text, Some("bass"));
+        for label in ["Bb Flugel Horn", "Bh Flugel Hon", "Flugel", "Flugehom", "Fluael Horn"] {
+            assert_eq!(treble(label).as_deref(), Some("Flügelhorn"), "{label}");
+        }
+        assert_eq!(treble("Bb FLUGEL HORN").as_deref(), Some("Flügelhorn"));
+        assert_eq!(
+            treble("Eb Flugel o Eb Soprano Cornet").as_deref(),
+            Some("Flügelhorn Es")
+        );
+        assert_eq!(
+            treble("Bb Soprano Saxophone").as_deref(),
+            Some("Saxophon Sopran")
+        );
+        assert_eq!(
+            treble("Eb Alto Clarinet").as_deref(),
+            Some("Klarinette Es Alt")
+        );
+        assert_eq!(treble("Eb CORNET/TRUMPET").as_deref(), Some("Trompete Es"));
+        assert_eq!(treble("TAMBOURINE").as_deref(), Some("Drums Tambourin"));
+        assert_eq!(bass("TAMBOURINE").as_deref(), Some("Drums Tambourin"));
+        for clef in ["treble", "bass"] {
+            assert_eq!(
+                normalize_instrument_with_fallback("Percussion Tambourine", Some(clef)).as_deref(),
+                Some("Drums Percussion"),
+                "{clef}"
+            );
+        }
+        assert_eq!(bass("TROMBONE in Bb").as_deref(), Some("Posaune B C"));
+        assert_eq!(bass("TROM?ONE in Bb").as_deref(), Some("Posaune B C"));
+        assert_eq!(treble("TROMBONE in Bb").as_deref(), Some("Posaune B"));
+        assert_eq!(bass("BARITONES in Bb").as_deref(), Some("Bariton B C"));
+        assert_eq!(treble("FLUTES").as_deref(), Some("Flöte"));
+        assert_eq!(bass("Bb Bass").as_deref(), Some("Bass B C"));
+        assert_eq!(treble("Bb Bass").as_deref(), Some("Bass B"));
+        // "Drums" is itself a pattern word and stays plural.
+        assert_eq!(treble("Drums").as_deref(), Some("Drums Schlagzeug"));
+    }
+
+    #[test]
     fn finds_the_second_instrument_of_a_shared_part() {
         let treble = Some("treble");
         let second = |line: &str, first: &str| second_instrument(line, first, treble);
@@ -1010,8 +1157,10 @@ mod tests {
         assert_eq!(name("Ba? in Bb", "treble").as_deref(), Some("Bass B"));
         assert_eq!(name("BaR", "bass").as_deref(), Some("Bass C"));
         assert_eq!(name("Bal", "bass").as_deref(), Some("Bass C"));
+        assert_eq!(name("Bass in B", "treble").as_deref(), Some("Bass B"));
+        // Like Posaune B C and Tuba B C: a B bass written in bass clef.
+        assert_eq!(name("Bass in B", "bass").as_deref(), Some("Bass B C"));
         for clef in ["treble", "bass"] {
-            assert_eq!(name("Bass in B", clef).as_deref(), Some("Bass B"));
             assert_eq!(name("Bass in Es", clef).as_deref(), Some("Bass Es"));
         }
         assert_eq!(name("Es-Bass", "treble").as_deref(), Some("Bass Es"));

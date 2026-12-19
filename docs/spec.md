@@ -236,7 +236,7 @@ Staff-line scoring uses the rasterised candidate image. Orientation OCR must use
 5. Confirm a five-line staff is present before accepting an instrument match; this prevents instrument names in a contents page from being mistaken for a score-page label.
 6. Compare every candidate against the instrument mapping using the detected clef. If a candidate is rejected by the detected clef, accept it only when mapping the same text under both treble and bass yields one unambiguous output name. Preserve clef-based distinctions when the mappings differ.
 7. If several mapped candidates remain, prefer candidates that include a part number or explicit intonation as part of the match, then stronger OCR confidence, proximity to the upper-left first-staff area, and shorter candidate text. Position must not prevent a match elsewhere on the page.
-8. Return the matched instrument text and its part number as `voice_number` (e.g. `"Trompete 1"`, `"1. Trompete in B"` or `"Trompete I in B"` → voice=`1`). Roman voices may be misread as `Il` or `11`. English ordinals give the voice too: `1st`, `2nd`, `3rd`, `4th`, also split or glued by OCR (`1 st`, `2nd.C Flute`) and `Ist`/`lst` for `1st` at the start of a label; text before an ordinal is a section heading on the same line (`4. The Last Dance 3rd Bb Trombone` → voice 3). A number above 6 is not a voice but a catalogue or handwritten number (`Nr. 506`). A `Direktion` label outranks an instrument named next to it (`Direktion` above `1. Flügelhorn B`). If no designated pattern is found, set both to `null` so grouping can apply its continuation-page rule; do not promote arbitrary score directions or descriptive text to instrument labels.
+8. Return the matched instrument text and its part number as `voice_number` (e.g. `"Trompete 1"`, `"1. Trompete in B"` or `"Trompete I in B"` → voice=`1`). Roman voices may be misread as `Il` or `11`, with strokes read as `?`, `i` or `L` (`TROMBONE ?I` → 2, `I?I` → 3, `???` before `in` → 3), glued to the instrument word (`Alto SaxophoneI` → 1, `Trombonell` → 2) or glued to the key word (`TROMBONE IILin Bb` → 3). `a2` (à 2, both players), also split by OCR into `A 2`, is not a voice; `in A 2` stays the A key with voice 2. English ordinals give the voice too: `1st`, `2nd`, `3rd`, `4th`, also split or glued by OCR (`1 st`, `2nd.C Flute`) and `Ist`/`lst` for `1st` at the start of a label; text before an ordinal is a section heading on the same line (`4. The Last Dance 3rd Bb Trombone` → voice 3). A number above 6 is not a voice but a catalogue or handwritten number (`Nr. 506`). A `Direktion` label outranks an instrument named next to it (`Direktion` above `1. Flügelhorn B`). If no designated pattern is found, set both to `null` so grouping can apply its continuation-page rule; do not promote arbitrary score directions or descriptive text to instrument labels.
 9. **Second read:** after all pages are analysed and before the orientation is harmonised (§5.2), pages with an open label are rendered again at `--label-dpi`, with the same rotation and skew correction as the first read. The whole-page OCR reduces its input to 1800 px anyway, so the second read only uses the label crops:
    - It applies to non-blank pages with a staff that are not score pages (§5.9) and have no label, and to first pages whose label has an unclear key. A missing voice number alone is not read again: on the samples this was most of the extra run time and changed no output.
    - An unclear key is read from the close-up of step 2. It is used only for the same label with a key (`HORN` → `Eb HORN`). The close-up may also add a voice number the first read did not find.
@@ -244,6 +244,9 @@ Staff-line scoring uses the rasterised candidate image. Orientation OCR must use
    - The second read only fills gaps: a label or voice number found by the first read is never replaced by another one.
    - It also reads the bar numbers of continuation pages without them and without a page number (§6.2).
    - A crop listing four or more different instruments is ignored. A page that cannot be rendered or read again keeps its first read.
+10. **Label line additions:** after the second read, the OCR line holding the label of a page can add to its part name:
+    - **Several voices on one part:** `F Horn I-III` → `Horn F 1 3`, `HORNS I & II in Eb` → `Horn Es 1 2`: the first and last voice follow the instrument name, and the page has no single voice. Before `&` OCR often loses the first voice, so `& II` means voices 1 and 2, and a lone `& I` too.
+    - **F parts:** Euphonium, Bariton and Tenorhorn parts marked `(fa)` are F parts and get ` F` (`Bb Tenor Tuba/Euphonium (fa)` → `Euphonium C F`). OCR often reads `(fa)` as `(a)`, which counts too. `(ha)` and `(ha/fa)` add nothing.
 
 ### 5.5 Instrument Name Normalisation
 
@@ -260,14 +263,15 @@ For B-flat and E-flat intonations, accept the written forms `Bb`/`Eb`, a lowerca
 | `Bariton C`, `C Bariton`, `Bariton in C`                                      | bass       | `Bariton C`        |
 | `Bariton` (no key)                                                            | treble / bass | `Bariton B` / `Bariton C` |
 | `Bass`, `Baß` (no key)                                                        | treble / bass | `Bass B` / `Bass C` |
-| `Bass in B`, `B Bass`                                                         | any        | `Bass B`           |
+| `Bass in B`, `B Bass`                                                         | treble / bass | `Bass B` / `Bass B C` |
 | `Bass in Es`, `Bass Es`                                                       | any        | `Bass Es`          |
 | `Es Bass`                                                                     | treble     | `Bass Es`          |
 | `Tenorhorn`, `Tenor Horn`, `B Tenorhorn`, `Bb Tenorhorn`, `Tenorhorn in B`    | treble     | `Tenorhorn`        |
 | `Flöte`, `Flute`, `Floete`, `Flöte in C`                                      | treble     | `Flöte`            |
 | `Flöte in Des`, `Flöte Des`, `Des Flöte`                                      | treble     | `Flöte Des`        |
 | `Piccolo`                                                                     | treble     | `Flöte Piccolo`    |
-| `Flügelhorn`, `Fluegelhorn`, `Bugle`                                          | treble     | `Flügelhorn`       |
+| `Flügelhorn`, `Fluegelhorn`, `Bugle`, `Flugel Horn`; any word starting with `Flug`, `Flüg`, `Flua` or `Flueg`, with a following `Horn`/`Hon`/`Hom` (OCR readings such as `Flugehom`) | treble     | `Flügelhorn`       |
+| `Es Flügelhorn`, `Eb Flugel`, `Flügelhorn in Es` | any        | `Flügelhorn Es`    |
 | `Horn F`, `F Horn`, `Horn in F`, `Althorn in F`, `Althorn-Melodie in F`       | treble     | `Horn F`           |
 | `Horn-Melodie`, `Horn-Melodie in F` (a part beside `Horn in F`)               | any        | `Horn F Melodie`   |
 | `Horn Es`, `Es Horn`, `Eb Horn`, `Horn Eb`, `Horn in Eb`, `Althorn`, `Althorn-Melodie` | treble     | `Horn Es`          |
@@ -306,6 +310,13 @@ For B-flat and E-flat intonations, accept the written forms `Bb`/`Eb`, a lowerca
 | `Bb Solo Trombone`, `Posaune B Solo`                                          | treble / bass | `Posaune B Solo` / `Posaune B C Solo` |
 | `Solo Trombone`, `Posaune Solo`                                               | bass       | `Posaune Solo`     |
 | `Eb Clarinet`, `Klarinette in Es`                                             | treble     | `Klarinette Es`    |
+| `Alto Clarinet`, `Eb Alto Clarinet`, `Altklarinette` | any        | `Klarinette Es Alt` |
+| `Soprano Saxophone`, `Bb Soprano Saxophone`, `Sopransaxophon` | any        | `Saxophon Sopran`  |
+| `Eb Trumpet`, `Eb Cornet`, `Eb Cornet/Trumpet`, `Es Trompete` | any        | `Trompete Es`      |
+| `Trombone in Bb`                                                            | treble / bass | `Posaune B` / `Posaune B C` |
+| `Baritone in Bb`                                                            | treble / bass | `Bariton B` / `Bariton B C` |
+| `Tambourine`, `Tamburin`                                                  | any        | `Drums Tambourin`  |
+| English plurals of a section part (`FLUTES`, `TROMBONES`, `BARITONES`) are read as the singular, unless the plural is itself a pattern (`Drums`) | as singular | as singular |
 | `Clarinet`, `Bass Clarinet`, `Alto/Tenor/Baritone Saxophone` (saxophones: any clef) | treble     | German equivalents |
 | `Kontrabass` / `Double Bass`                                                  | any        | `Kontrabass` / `Bass Double` |
 | `Bass Guitar` / `Guitar`                                                      | any        | `Gitarre Bass` / `Gitarre E` |
@@ -464,7 +475,7 @@ Template: `<title> - <InstrumentName>.pdf`
    - `Ein großes Stück - SomeText UNDETECTED.pdf`
 6. Sanitise filenames: replace characters invalid in Windows filenames (`\ / : * ? " < > |`) with `_`.
 7. **Duplicate scans:** When the same part (instrument and voice) has several first pages, the best scan becomes the main file and the others are written as `<title> - <InstrumentName> - Copy N.pdf`. Ranking is done after grouping, when all pages of each scan are known: a legible own part label on the first page, then the smaller skew of the most crooked non-blank page in 0.5° steps (smaller differences are within the estimate's noise), then the less over-darkened first page (smaller share of fully black pixels, grey < 80, among ink pixels, grey < 200), then the later scan.
-8. **Single pages scanned again:** before rule 7, the scans of a part are checked for pages scanned more than once. Two continuation pages are the same page when they share at least 4 OCR words of four or more letters and at least 30% of all their words (two scans of a page share 36–62%, two pages of a part about 5%); all first pages of a part are one page.
+8. **Single pages scanned again:** before rule 7, the scans of a part are checked for pages scanned more than once. Two continuation pages are the same page when they share at least 4 OCR words of four or more letters and at least 30% of all their words (two scans of a page share 36–62%, two pages of a part about 5%); page numbers do not tell, because OCR reads the same number on different pages of a part; all first pages of a part are one page.
    - When each scan holds the same number of pages and no page twice, nothing changes, also when the words of two scans of a page do not match.
    - Otherwise the part gets as many files as the page scanned the fewest times was scanned. Each file takes one scan of each page, the best first (a legible label on a first page, then the smaller skew in 0.5° steps, then the less over-darkened page, then the later scan). The remaining scans go to one file `<title> - DUPLICATED.pdf`, where the user can check them, so that `UNKNOWN UNDETECTED` holds only pages that were not recognised or could not be placed: a copy with a first page only, a page scanned twice into the same part, or a first page that lost its header to a short scan.
 9. **Parts for two instruments:** after rules 7 and 8, when the label or an OCR line of the part's first page names a second instrument beside the part's own, as in `Flügelhorn / Trompete` or `Flügelhorn 2 Trompete 2`, the main file is also written for the second instrument with the same voice and pages: `<title> - Trompete 2.pdf`. Only the words outside the own instrument's pattern count, word for word without OCR tolerance, so `Bariton-Saxofon` names no `Bariton`. `Direktion` and `Partitur` are never a second instrument, and a part that already has its own file of that name and voice is left alone.

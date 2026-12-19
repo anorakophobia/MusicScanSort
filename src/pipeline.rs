@@ -269,6 +269,7 @@ pub fn sort(config: &SortConfig, pdfium: &Pdfium, reporter: &dyn Reporter) -> Re
             &mut pages, &ocr, pdfium, &pool, dpi, label_dpi, workers, reporter,
         )?;
     }
+    analysis::refine_part_names(&mut pages);
     for page in &pages {
         debug!(
             "Page {} ({} page {}) analysis: title={:?}, clef={:?}",
