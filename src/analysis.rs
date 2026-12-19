@@ -65,14 +65,31 @@ pub fn analyse_page(
             Arc::new(imageops::crop_imm(&*page.image, left, top, width, height).to_image());
     }
     let orientation_started = Instant::now();
-    let (corrected, rotation, orientation_from_text) =
+    let (corrected, mut rotation, orientation_from_text) =
         detect_orientation(&page.image, ocr, Some(expected_title), dpi_scale)?;
     let skew = estimate_skew_degrees(&image_to_gray(&corrected), dpi_scale);
-    let corrected = if skew.abs() >= 0.1 {
+    let mut corrected = if skew.abs() >= 0.1 {
         deskew(&corrected, skew)
     } else {
         corrected
     };
+    // Without text, the direction from OCR noise is a guess: clefs and key signatures at the
+    // start of the staves tell more.
+    let mut orientation_from_staves = false;
+    if !orientation_from_text {
+        let (start, end) = staff_start_votes(&corrected, dpi_scale);
+        debug!(
+            "Page {}: staves with the clef side at the start {start}, at the end {end}",
+            page.global_order
+        );
+        if end >= STAFF_VOTES && end > 2 * start {
+            corrected = imageops::rotate180(&corrected);
+            rotation = (rotation + 180) % 360;
+            orientation_from_staves = true;
+        } else if start >= STAFF_VOTES && start > 2 * end {
+            orientation_from_staves = true;
+        }
+    }
     debug!(
         "Page {}: skew correction = {skew:.2}°, ink darkness = {ink_darkness:.3}",
         page.global_order
@@ -88,6 +105,7 @@ pub fn analyse_page(
     );
     page.analysis = PageAnalysis {
         orientation_from_text,
+        orientation_from_staves,
         skew_degrees: skew,
         ink_darkness,
         content_crop,
@@ -519,6 +537,23 @@ fn read_upright_page(
         );
         (raw_instrument, voice_number) = merged;
     }
+    // Room above the first staff alone does not make a first page when the page shows no text
+    // at all: later pages may start lower, below a tempo change or a short line.
+    if is_part_start
+        && raw_instrument.is_none()
+        && title.is_none()
+        && !heading
+        && page_number != Some(1)
+        && !measured.orientation_from_text
+        && !measured.piece_evidence
+        && staff_top.is_some()
+    {
+        debug!(
+            "Page {}: no title, label or text for the direction: not a first page",
+            page.global_order
+        );
+        is_part_start = false;
+    }
     let is_score_page = is_part_start && looks_like_score_page(&lines, &clef);
     if is_score_page {
         debug!(
@@ -536,6 +571,21 @@ fn read_upright_page(
     let label_found = raw_instrument
         .as_deref()
         .and_then(|raw| label_mark_line(&lines, &extra_lines, raw).cloned());
+    // Roman voices counted in the image, unless OCR read the voice as a digit on the label.
+    if is_part_start
+        && let Some(line) = label_found.as_ref()
+        && voice_number.is_none_or(|voice| {
+            char::from_digit(voice, 10).is_none_or(|digit| !line.text.contains(digit))
+        })
+        && let Some(strokes) = count_voice_strokes(&page.corrected_image, line, dpi_scale)
+        && voice_number != Some(strokes)
+    {
+        debug!(
+            "Page {}: voice {voice_number:?} → {strokes} from the strokes after the label {:?}",
+            page.global_order, line.text
+        );
+        voice_number = Some(strokes);
+    }
     debug!(
         "Page {}: instrument_raw = {:?}, voice = {:?}",
         page.global_order, raw_instrument, voice_number
@@ -1075,6 +1125,7 @@ pub fn harmonize_orientation(pages: &mut [PageImage]) -> Vec<usize> {
         while end < analysed.len()
             && pages[analysed[end]].orientation == own
             && !pages[analysed[end]].analysis.orientation_from_text
+            && !pages[analysed[end]].analysis.orientation_from_staves
         {
             end += 1;
         }
@@ -1175,6 +1226,103 @@ pub fn title_in_text_score(text: &str, expected_title: &str) -> f32 {
         }
     }
     best
+}
+
+/// Staves that must agree before their clef side decides the direction of a page without text.
+const STAFF_VOTES: u32 = 3;
+
+/// Votes of the staves of an upright page for its direction: (staves with clearly more ink
+/// between their lines at the start, staves with clearly more at the end). A staff starts with
+/// clef and key signature and ends with a barline; on a page upside down that is reversed.
+///
+/// Each staff is five evenly spaced lines found as long horizontal runs (as in
+/// `find_staff_geometry`). Its start and end windows are three line gaps wide; the rows of the
+/// staff lines themselves are left out. A ratio above 1.5 votes for the start.
+fn staff_start_votes(image: &RgbImage, dpi_scale: f32) -> (u32, u32) {
+    let gray = image_to_gray(image);
+    let (width, height) = gray.dimensions();
+    let light = otsu_threshold(&gray).max(205);
+    let minimum_run = (width / 16).max(15);
+    let row_minimum = (width as f32 * 0.30) as u32;
+    // Line rows: (y, first column, column after the last) of their long runs.
+    let mut rows: Vec<(u32, u32, u32)> = Vec::new();
+    for y in 0..height {
+        let (mut total, mut first, mut last) = (0, u32::MAX, 0);
+        let mut run_start = None;
+        for x in 0..=width {
+            if x < width && gray.get_pixel(x, y)[0] <= light {
+                run_start.get_or_insert(x);
+            } else if let Some(start) = run_start.take()
+                && x - start >= minimum_run
+            {
+                total += x - start;
+                first = first.min(start);
+                last = last.max(x);
+            }
+        }
+        if total >= row_minimum {
+            rows.push((y, first, last));
+        }
+    }
+    // Rows next to each other are one line: (centre, first column, column after the last).
+    let same_line = scaled(2, dpi_scale);
+    let mut lines: Vec<(u32, u32, u32, u32)> = Vec::new();
+    for (y, first, last) in rows {
+        match lines.last_mut() {
+            Some(line) if y - line.1 <= same_line => {
+                line.1 = y;
+                line.2 = line.2.min(first);
+                line.3 = line.3.max(last);
+            }
+            _ => lines.push((y, y, first, last)),
+        }
+    }
+    let centers: Vec<(f32, u32, u32)> = lines
+        .iter()
+        .map(|(top, bottom, first, last)| ((top + bottom) as f32 / 2.0, *first, *last))
+        .collect();
+    let min_gap = (height as f32 * 0.0025).max(3.0 * dpi_scale);
+    let max_gap = height as f32 * 0.03;
+    let is_dark = |x: u32, y: u32| gray.get_pixel(x, y)[0] < DARK_LEVEL;
+    let (mut start_votes, mut end_votes) = (0, 0);
+    let mut index = 0;
+    while index + 5 <= centers.len() {
+        let staff = &centers[index..index + 5];
+        let gaps: Vec<f32> = staff.windows(2).map(|pair| pair[1].0 - pair[0].0).collect();
+        let mean = gaps.iter().sum::<f32>() / 4.0;
+        let even = gaps
+            .iter()
+            .all(|gap| (gap - mean).abs() <= (mean * 0.35).max(2.0 * dpi_scale));
+        if !(mean >= min_gap && mean <= max_gap && even) {
+            index += 1;
+            continue;
+        }
+        index += 5;
+        let mut firsts: Vec<u32> = staff.iter().map(|line| line.1).collect();
+        let mut lasts: Vec<u32> = staff.iter().map(|line| line.2).collect();
+        firsts.sort_unstable();
+        lasts.sort_unstable();
+        let (left, right) = (firsts[2], lasts[2]);
+        let window = (3.0 * mean) as u32;
+        if right <= left + 2 * window {
+            continue;
+        }
+        let (top, bottom) = (staff[0].0 as u32, (staff[4].0 as u32 + 1).min(height));
+        // Ink between the lines in a window; a row dark across most of the window is a line.
+        let ink = |from: u32| -> u32 {
+            (top..bottom)
+                .map(|y| (from..from + window).filter(|x| is_dark(*x, y)).count() as u32)
+                .filter(|dark| dark * 10 < window * 7)
+                .sum()
+        };
+        let (at_start, at_end) = (ink(left), ink(right - window));
+        if at_start * 2 > (at_end + 1) * 3 {
+            start_votes += 1;
+        } else if at_end * 2 > (at_start + 1) * 3 {
+            end_votes += 1;
+        }
+    }
+    (start_votes, end_votes)
 }
 
 /// Ratio of ink at the start versus the end of the staff systems.
@@ -1999,7 +2147,8 @@ fn find_label_line<'a>(lines: &'a [OcrLine], raw: &str) -> Option<&'a OcrLine> {
 
 /// The line a label was read from, in the page lines or else in the lines of the corner reads. The
 /// label is cleaned up ("Trompete in B" from "Trompete Il in B"), so failing the exact text a line
-/// with the first word of the label, misread by two letters at most, counts.
+/// with the first word of the label (the longest one after a short key), misread by two
+/// letters at most, counts.
 fn label_mark_line<'a>(
     lines: &'a [OcrLine],
     corner_lines: &'a [OcrLine],
@@ -2007,6 +2156,15 @@ fn label_mark_line<'a>(
 ) -> Option<&'a OcrLine> {
     let normalized = instrument_map::normalize_text(raw);
     let first = normalized.split_whitespace().next()?;
+    // A key before the instrument ("C Trombone") is too short to tell: then the longest word.
+    let first = if first.chars().count() >= 4 {
+        first
+    } else {
+        normalized
+            .split_whitespace()
+            .max_by_key(|word| word.chars().count())
+            .unwrap_or(first)
+    };
     let similar = |lines: &'a [OcrLine]| {
         lines
             .iter()
@@ -2239,6 +2397,94 @@ fn unclear_roman_voice(token: &str) -> Option<u32> {
             .all(|character| matches!(character, 'I' | 'l' | '|' | '?' | 'i' | 'L'))
         && token.chars().any(|character| matches!(character, 'I' | 'l')))
     .then_some(count as u32)
+}
+
+/// The Roman voice after the instrument name of a label line ("Flugel Horn III"), counted as
+/// thin strokes in the image: OCR often drops such strokes or reads "III" as "I".
+///
+/// Looks along the line for the first group of one to three strokes after a word gap: each
+/// stroke as tall as the capitals and at most 3 px wide (at 150 DPI), with at most 5 px between
+/// them, followed by a word gap, a colon or dot, a hyphen or the end of the line. A stroke
+/// followed closely by a letter is a word such as "in".
+fn count_voice_strokes(image: &RgbImage, line: &OcrLine, dpi_scale: f32) -> Option<u32> {
+    let (width, height) = image.dimensions();
+    let left = (line.left.max(0.0) as u32).min(width);
+    let right = ((line.left + line.width).max(0.0).ceil() as u32).min(width);
+    let top = (line.top.max(0.0) as u32).min(height);
+    let bottom = ((line.top + line.height).max(0.0).ceil() as u32).min(height);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let dark = |x: u32, y: u32| {
+        let pixel = image.get_pixel(x, y);
+        (u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2])) / 3
+            < u32::from(DARK_LEVEL)
+    };
+    // Column runs of ink: (first column, column after the last, height of the ink).
+    let mut runs: Vec<(u32, u32, u32)> = Vec::new();
+    let mut open: Option<(u32, u32, u32)> = None;
+    for x in left..=right {
+        let rows = (x < right)
+            .then(|| {
+                let mut rows = (top..bottom).filter(|y| dark(x, *y));
+                let first = rows.next()?;
+                Some((first, rows.last().unwrap_or(first)))
+            })
+            .flatten();
+        match (rows, open.as_mut()) {
+            (Some((first, last)), Some((_, ink_top, ink_bottom))) => {
+                *ink_top = (*ink_top).min(first);
+                *ink_bottom = (*ink_bottom).max(last);
+            }
+            (Some((first, last)), None) => open = Some((x, first, last)),
+            (None, Some(_)) => {
+                let (start, ink_top, ink_bottom) = open.take()?;
+                runs.push((start, x, ink_bottom - ink_top + 1));
+            }
+            (None, None) => {}
+        }
+    }
+    let cap = runs.iter().take(4).map(|run| run.2).max()?;
+    if cap < scaled(8, dpi_scale) {
+        return None;
+    }
+    let word_gap = scaled(6, dpi_scale);
+    let stroke_gap = scaled(5, dpi_scale);
+    let max_width = scaled(3, dpi_scale).max(cap / 4);
+    let run_width = |run: &(u32, u32, u32)| run.1 - run.0;
+    let is_stroke = |run: &(u32, u32, u32)| {
+        run_width(run) <= max_width && run.2 * 100 >= cap * 85 && run.2 * 100 <= cap * 120
+    };
+    for start in 1..runs.len() {
+        let gap = runs[start].0 - runs[start - 1].1;
+        if gap > cap * 3 {
+            // The title or other text further along the line.
+            break;
+        }
+        if gap < word_gap {
+            continue;
+        }
+        let mut end = start;
+        while end < runs.len()
+            && is_stroke(&runs[end])
+            && (end == start || runs[end].0 - runs[end - 1].1 <= stroke_gap)
+        {
+            end += 1;
+        }
+        let count = end - start;
+        if count == 0 || count > 3 {
+            continue;
+        }
+        let closed = runs.get(end).is_none_or(|next| {
+            next.0 - runs[end - 1].1 >= word_gap
+                || (run_width(next) <= max_width && next.2 * 10 < cap * 8)
+                || next.2 * 4 <= cap
+        });
+        if closed {
+            return Some(count as u32);
+        }
+    }
+    None
 }
 
 /// A Roman voice glued to the instrument word ("SaxophoneI", "Trombonell", "CTromboneI"):
@@ -3418,6 +3664,83 @@ mod tests {
         assert_eq!(voice("Klarinette in A 2"), Some(2));
         assert_eq!(voice("Timpani"), None);
         assert_eq!(voice("Violin"), None);
+    }
+
+    #[test]
+    fn staves_tell_the_direction_of_a_page_by_their_clef_side() {
+        let mut image = RgbImage::from_pixel(800, 1100, Rgb([255, 255, 255]));
+        for staff in 0..4 {
+            let top = 100 + staff * 220;
+            for line in 0..5 {
+                for x in 50..750 {
+                    image.put_pixel(x, top + line * 10, Rgb([0, 0, 0]));
+                }
+            }
+            // A clef and key signature at the start, a barline at the end, notes between.
+            for x in 55..80 {
+                for y in top - 8..top + 48 {
+                    if (x + y) % 3 != 0 {
+                        image.put_pixel(x, y, Rgb([0, 0, 0]));
+                    }
+                }
+            }
+            for y in top..=top + 40 {
+                image.put_pixel(748, y, Rgb([0, 0, 0]));
+                image.put_pixel(749, y, Rgb([0, 0, 0]));
+            }
+            for note in 0..8 {
+                let x = 150 + note * 70;
+                for dx in 0..8 {
+                    for dy in 0..6 {
+                        image.put_pixel(x + dx, top + 15 + dy, Rgb([0, 0, 0]));
+                    }
+                }
+            }
+        }
+        assert_eq!(staff_start_votes(&image, 1.0), (4, 0));
+        assert_eq!(staff_start_votes(&imageops::rotate180(&image), 1.0), (0, 4));
+        let blank = RgbImage::from_pixel(800, 1100, Rgb([255, 255, 255]));
+        assert_eq!(staff_start_votes(&blank, 1.0), (0, 0));
+    }
+
+    #[test]
+    fn counts_roman_voice_strokes_after_the_instrument_name() {
+        // Glyphs as (width, height, gap before), drawn on one baseline at 150 DPI sizes.
+        let label = |glyphs: &[(u32, u32, u32)]| {
+            let mut image = RgbImage::from_pixel(400, 40, image::Rgb([255, 255, 255]));
+            let mut x = 10;
+            for (width, height, gap) in glyphs {
+                x += gap;
+                for dx in 0..*width {
+                    for dy in 0..*height {
+                        image.put_pixel(x + dx, 30 - dy, image::Rgb([0, 0, 0]));
+                    }
+                }
+                x += width;
+            }
+            let line = dark_box(&image);
+            count_voice_strokes(&image, &line, 1.0)
+        };
+        let horn = [(12, 15, 0), (10, 11, 2), (9, 11, 2), (9, 11, 2)];
+        let with = |tail: &[(u32, u32, u32)]| {
+            label(&[horn.as_slice(), tail].concat())
+        };
+        assert_eq!(with(&[(2, 15, 9), (2, 15, 4), (2, 15, 4)]), Some(3));
+        assert_eq!(with(&[(2, 15, 9), (2, 15, 4)]), Some(2));
+        assert_eq!(with(&[(2, 15, 9)]), Some(1));
+        // "I:" and "I-III": a colon or a hyphen ends the voice.
+        assert_eq!(with(&[(2, 15, 9), (2, 11, 2)]), Some(1));
+        assert_eq!(with(&[(2, 15, 9), (5, 2, 2), (2, 15, 2)]), Some(1));
+        // "in": a letter right after the stroke.
+        assert_eq!(with(&[(2, 15, 9), (9, 11, 2)]), None);
+        // No word gap: the "l" inside a word.
+        assert_eq!(with(&[(2, 15, 2), (9, 11, 2)]), None);
+        assert_eq!(with(&[]), None);
+        // Four strokes are no voice.
+        assert_eq!(
+            with(&[(2, 15, 9), (2, 15, 4), (2, 15, 4), (2, 15, 4)]),
+            None
+        );
     }
 
     #[test]

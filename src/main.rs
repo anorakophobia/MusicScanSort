@@ -93,6 +93,9 @@ struct PageAnalysis {
     duplicate_copy: u32,
     /// The chosen page direction is backed by a readable title or instrument label.
     orientation_from_text: bool,
+    /// The chosen page direction is backed by clefs and key signatures at the start of most
+    /// staves, on a page without text evidence.
+    orientation_from_staves: bool,
     /// Measured scan skew in degrees (before analysis-only deskewing).
     skew_degrees: f32,
     /// Share of fully black pixels among all ink pixels; over-darkened scans score higher.

@@ -768,7 +768,12 @@ fn assign_owners(pages: &[PageImage]) -> Vec<Option<GroupKey>> {
     for position in 0..blocks.len() {
         let next_fronts = blocks.get(position + 1).map(|block| block.fronts.len());
         let own = blocks[position].fronts.len();
-        let trailing = blocks[position].trailing.len();
+        // Blank pages (empty back sides) do not count: they pair with no first page.
+        let trailing = blocks[position]
+            .trailing
+            .iter()
+            .filter(|index| kinds[**index] != Kind::Blank)
+            .count();
         let moves_forward = match next_fronts {
             Some(next) => trailing > 0 && (own == 0 || (trailing != own && trailing == next)),
             None => false,
@@ -957,10 +962,36 @@ fn attach_mirrored(
         let (agreements, conflicts) = count_evidence(&front_keys, &labels, &full_mirror);
         agreements >= conflicts
     } {
-        full_mirror
+        full_mirror.clone()
     } else {
         align_mirrored(&front_keys, &labels)
     };
+    // Fewer continuation pages than first pages and no label that confirms a place: the back
+    // sides of the last sheets, mirrored against the last first pages, when the clefs agree.
+    let clef = |index: usize| pages[index].analysis.clef.as_deref();
+    let by_clef = count_evidence(&front_keys, &labels, &alignment).0 == 0
+        && continuations.len() < front_keys.len()
+        && {
+            let (mut agree, mut differ) = (0, 0);
+            for (slot, front) in full_mirror.iter().enumerate() {
+                let (Some(front), false) = (front, kinds[continuations[slot]] == Kind::Blank)
+                else {
+                    continue;
+                };
+                match (clef(continuations[slot]), clef(fronts[*front])) {
+                    (Some(left), Some(right)) if left == right => agree += 1,
+                    (Some(_), Some(_)) => differ += 1,
+                    _ => {}
+                }
+            }
+            debug!(
+                "Mirrored pages {}..={} against the last first pages: clefs agree {agree}, differ {differ}",
+                pages[continuations[0]].global_order,
+                pages[*continuations.last().unwrap_or(&continuations[0])].global_order,
+            );
+            agree >= 2 && agree > differ
+        };
+    let alignment = if by_clef { full_mirror } else { alignment };
 
     let mut position = 0;
     while position < alignment.len() {
@@ -989,7 +1020,7 @@ fn attach_mirrored(
         );
         let covers_whole_block =
             end - start == front_keys.len() && continuations.len() == front_keys.len();
-        let confirmed = (agreements > 0 && agreements > conflicts) || covers_whole_block;
+        let confirmed = (agreements > 0 && agreements > conflicts) || covers_whole_block || by_clef;
         debug!(
             "Mirrored pages {}..={} → first pages {}..={}: {} agreement(s), {} conflict(s), confirmed={}",
             pages[continuations[start]].global_order,
@@ -1330,6 +1361,30 @@ mod tests {
         assert_eq!(orders(find(&groups, "Flöte", None)), vec![0]);
         assert_eq!(orders(find(&groups, "Oboe", None)), vec![1]);
         assert_eq!(orders(find(&groups, UNKNOWN_NAME, None)), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn unlabelled_back_sides_follow_the_last_first_pages_when_the_clefs_agree() {
+        let with_clef = |mut page: PageImage, clef: &str| {
+            page.analysis.clef = Some(clef.to_owned());
+            page
+        };
+        let pages = |back_clefs: [&str; 2]| {
+            vec![
+                with_clef(front(0, "Flöte", None), "treble"),
+                with_clef(front(1, "Euphonium B", None), "treble"),
+                with_clef(front(2, "Euphonium C", None), "bass"),
+                with_clef(back(3), back_clefs[0]),
+                with_clef(back(4), back_clefs[1]),
+            ]
+        };
+        let groups = build_groups(&pages(["bass", "treble"]));
+        assert_eq!(orders(find(&groups, "Euphonium C", None)), vec![2, 3]);
+        assert_eq!(orders(find(&groups, "Euphonium B", None)), vec![1, 4]);
+        assert_eq!(orders(find(&groups, "Flöte", None)), vec![0]);
+        // Clefs that do not match: no evidence, the pages stay unknown.
+        let groups = build_groups(&pages(["treble", "bass"]));
+        assert_eq!(orders(find(&groups, UNKNOWN_NAME, None)), vec![3, 4]);
     }
 
     #[test]
